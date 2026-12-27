@@ -1,0 +1,3 @@
+output/
+voices/
+__pycache__/

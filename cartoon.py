@@ -13,18 +13,20 @@ WORDS={"gift":"तोहफ गिफ्ट उपहार","heart":"प्य�
  "tree":"पेड़","umbrella":"छाता छतरी","cloud":"बादल बारिश"}
 
 def font(s): return ImageFont.truetype(FONT,s,layout_engine=ImageFont.Layout.RAQM)
-def has(t,keys): return any(t.strip("।,!?.")==k[:-1] if k.endswith("_") else k in t for k in keys.split())
+def has(t,keys):
+    """key_ = whole word only; a_b_ = whole phrase"""
+    pad=" "+re.sub(r"[।,!?.\"']"," ",t)+" "
+    return any((" "+k[:-1].replace("_"," ")+" " in pad) if k.endswith("_") else k.replace("_"," ") in t for k in keys.split())
 
 WORDS.update(car="कार_ गाड़ी",house="मकान घर",bird="चिड़िया पंछी पक्षी",balloon="गुब्बार",ring="अंगूठी",letter="चिट्ठी खत_ ख़त",chai="चाय कॉफी")
 ITEMS=["ring","letter","chai","balloon","flower","gift","cake","phone","book","umbrella"]
-ACTIONS={"angry":"गुस्सा नाराज़ नाराज लड़ाई झगड़ा बिछड़ दूर_","sleep":"सो_ सोने सोया सोई नींद","sit":"बैठ","hug":"गले लिपट बाहों गहरा hug","give":"दिया दी_ देता देती भेंट","cry":"रो_ रोने रोती रोता आँसू","dance":"नाच झूम डांस","wave":"अलविदा नमस्ते हाय बाय","run":"दौड़ भाग","walk":"चल घूम टहल","enter":"आई आया आए पहुँच"}
-BGS={"rain":"बारिश बरसात","night":"रात चाँद चांद तारे","room":"घर कमरा कमरे","school":"स्कूल कॉलेज क्लास","beach":"समुद्र बीच किनारे","day":"सुबह धूप पार्क बाहर बगीचे"}
+ACTIONS={"angry":"गुस्सा नाराज़ नाराज लड़ाई झगड़ा बिछड़ दूर_","sleep":"सो_गया_ सो_गई_ सो_गए_ सो_रहा सो_रही सो_रहे सोने_ सोया_ सोई_ सोए_ नींद","sit":"बैठ","hug":"गले लिपट बाहों गहरा hug","give":"उसे_दिया_ को_दिया_ तोहफा_दिया_ गिफ्ट_दिया_ उसे_दी_ को_दी_ देता_ देती_ भेंट","cry":"रो_ रोने रोती रोता आँसू","dance":"नाच झूम डांस","wave":"अलविदा नमस्ते हाय बाय","run":"दौड़ भाग","walk":"चल घूम टहल","enter":"आई_ आया_ आए_ पहुँच"}
+BGS={"rain":"बारिश बरसात","night":"रात चाँद चांद तारे","room":"घर कमरा कमरे","school":"स्कूल कॉलेज क्लास","beach":"समुद्र बीच_पर_ किनारे","day":"सुबह धूप पार्क बाहर बगीचे"}
 
 def analyze(line,st):
     """Sentence -> scene. Tags override: [bg=beach] [actor=girl] [action=hug] [item=cake]"""
     tags=dict(re.findall(r"\[(\w+)=(\w+)\]",line));t=re.sub(r"\[.*?\]","",line).strip()
-    pad=" "+t+" "
-    def hit(keys): return any((" "+k[:-1]+" " in pad) if k.endswith("_") else (k in t) for k in keys.split())
+    def hit(keys): return has(t,keys)
     st["bg"]=tags.get("bg") or next((k for k,v in BGS.items() if hit(v)),st["bg"])
     if hit("बाहर") and st["bg"]=="room": st["bg"]="day"
     if st["bg"]!=st.get("last"): st["held"]={};st["last"]=st["bg"]
@@ -47,6 +49,7 @@ def analyze(line,st):
     if item: st["held"][actor]=item
     held=dict(st["held"])
     if action=="give": st["held"].pop(actor,None);st["held"][other]=item
+    if action=="idle" and hit("दिया_ दी_") and hit("उसे_ उसको_"): action="give";both=True;cast=[actor,other];st["seen"]|={other};item=item or st["held"].get(actor) or "gift";st["held"].pop(actor,None);st["held"][other]=item;held={actor:item}
     mood="angry" if action=="angry" else "sad" if action=="cry" or hit("उदास अकेल दुख दर्द याद") else "happy"
     return dict(text=t,bg=st["bg"],actor=actor,other=other,action=action,item=item,held=held,cast=sorted(cast),mood=mood)
 
@@ -294,11 +297,11 @@ def render(lines,voices,fmt,out):
                 for _ in range(160):
                     x=r.randrange(W);y=(r.randrange(H)+int(t*1100))%H;d.line((x,y,x-8,y+28),fill=(190,210,235),width=2)
             # camera: start on speaker, fly to each popped element, then pull back
-            keys=[(0,W/2,H/2,1.0),(.6,W*xs[actor],g-330*sc,1.15)]
+            keys=[(0,W/2,H/2,1.0),(.6,W/2 if len(cast)==2 else W*xs[actor],g-330*sc,1.06 if len(cast)==2 else 1.15)]
             if act=="sleep": keys=[(0,W/2,H/2,1.0),(1.0,W/2,g-120*sc,1.2)]
             if act in("hug","give"): keys+=[(dur*.5,W/2,g-260*sc,1.3 if act=="give" else 1.4),(dur-.3,W/2,g-260*sc,1.45 if act=="hug" else 1.3)]
             elif sc_["item"]: keys.append((dur*.5,W*xs[actor]+(60 if actor=="boy" else -60)*sc,g-250*sc,1.45))
-            for at,_,(px,py),_,_ in pops: keys.append((at+.35,px,py,1.35))
+            for at,_,(px,py),_,_ in pops: keys+=[(at+.35,px,py,1.12 if len(cast)==2 else 1.3),(at+1.5,W/2,H/2,1.02)]
             if act not in("hug","give"): keys.append((max(keys[-1][0]+.8,dur-.7),W/2,H/2,1.02))
             keys.sort()
             a=keys[0]
@@ -359,8 +362,13 @@ if __name__=="__main__":
     a=argparse.ArgumentParser();a.add_argument("script");a.add_argument("--format",choices=["reel","long","both"],default="both");a.add_argument("--voice",default="priyamvada");a=a.parse_args()
     if not FONT or not features.check("raqm"): sys.exit("Hindi font / libraqm missing: see README.txt")
     text=open(a.script,encoding="utf-8-sig").read()
+    allowed=dict(bg=list(BGS),actor=["boy","girl"],action=list(ACTIONS)+["idle"],item=ITEMS)
+    bad=[f"[{k}={v}]" for k,v in re.findall(r"\[(\w+)=(\w+)\]",text) if v not in allowed.get(k,[])]
+    if bad: sys.exit("Galat tag: "+", ".join(bad)+"  (sahi tags README.md mein hain)")
     lines=[l.strip() for l in text.replace("। ","।\n").splitlines() if l.strip()]
-    if not lines: sys.exit("script is empty")
+    lines=[l for l in lines if re.sub(r"\[.*?\]","",l).strip(" ।")]
+    if not lines: sys.exit("script khali hai")
+    if not any("\u0900"<=ch<="\u097f" for ch in " ".join(lines)): sys.exit("Script Hindi (Devanagari) mein likho")
     tts=load_voice(a.voice);voices=[speak(tts,re.sub(r"\[.*?\]","",l)) for l in lines]
     os.makedirs("output",exist_ok=True)
     for fm in (["reel","long"] if a.format=="both" else [a.format]):
