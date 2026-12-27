@@ -1,0 +1,37 @@
+name: Generate Video
+on:
+  workflow_dispatch:
+    inputs:
+      script:
+        description: "Sentences separated by |  (empty = use input/script.txt)"
+        required: false
+      format:
+        type: choice
+        options: [both, reel, long]
+        default: both
+      voice:
+        type: choice
+        options: [priyamvada, pratham]
+        default: priyamvada
+jobs:
+  video:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-freefont-ttf libraqm0
+      - run: pip install -r requirements.txt
+      - name: Render
+        env:
+          SCRIPT: ${{ inputs.script }}
+          FORMAT: ${{ inputs.format }}
+          VOICE: ${{ inputs.voice }}
+        run: |
+          if [ -n "$SCRIPT" ]; then printf '%s\n' "$SCRIPT" | tr '|' '\n' > input/script.txt; fi
+          python cartoon.py input/script.txt --format "$FORMAT" --voice "$VOICE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video
+          path: output/*.mp4
