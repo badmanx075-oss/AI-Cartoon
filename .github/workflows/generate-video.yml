@@ -21,17 +21,20 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-freefont-ttf libraqm0
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-freefont-ttf fonts-noto-color-emoji libraqm0
       - run: pip install -r requirements.txt
       - name: Render
         env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           SCRIPT: ${{ inputs.script }}
           FORMAT: ${{ inputs.format }}
           VOICE: ${{ inputs.voice }}
         run: |
           if [ -n "$SCRIPT" ]; then printf '%s\n' "$SCRIPT" | tr '|' '\n' > input/script.txt; fi
-          python cartoon.py input/script.txt --format "$FORMAT" --voice "$VOICE"
+          python story.py input/script.txt --format "$FORMAT" --voice "$VOICE"
       - uses: actions/upload-artifact@v4
         with:
           name: video
-          path: output/*.mp4
+          path: |
+            output/*.mp4
+            output/storyboard.json
