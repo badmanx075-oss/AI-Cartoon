@@ -2,27 +2,28 @@
 Gemini plans every scene (GEMINI_API_KEY). --storyboard file.json skips the AI call."""
 import argparse, json, math, os, random, re, subprocess, sys, tempfile, time, urllib.request, urllib.error
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont, ImageChops
+from PIL import Image, ImageDraw, ImageFont, ImageChops, ImageEnhance
 from cartoon import CREAM,RED,SKIN,HAIR,INK,GOLD,FPS,R,cut,banner,smooth,back,load_voice,speak,limb,font
 
 OPT = dict(
- bg="city village slum_home poor_room rich_room mansion construction road park school beach temple office hospital cafe sky".split(),
+ bg="street city village slum_home poor_room rich_room mansion construction road park school beach temple office hospital cafe sky".split(),
  time=["day","evening","night"], weather=["none","rain","snow"],
  action="idle walk run enter exit hug give hold sit sleep cry dance wave work argue laugh think".split(),
  emotion="neutral happy sad angry surprised love".split(), pos=["left","center","right"],
  camera="wide zoom_in zoom_out pan_left pan_right closeup".split(),
  fx="hearts sparkles petals money confetti leaves dust shake flash sepia vignette spotlight".split(),
- sfx="whoosh pop chime thunder heartbeat coins car_horn birds crickets sad_note hammer applause".split(),
- transition="fade slide circle zoom flash".split(), music=["happy","sad","romantic","tense"])
+ sfx="whoosh pop chime thunder heartbeat coins car_horn birds crickets sad_note hammer applause boing".split(),
+ transition="fade slide circle zoom flash".split(), music=["happy","comedy","sad","romantic","tense"])
 COLORS=dict(blue=(45,105,130),pink=(200,70,105),green=(70,125,80),red=(165,50,50),yellow=(215,160,50),purple=(110,75,140),white=(225,222,210),brown=(135,100,70),grey=(115,115,120),black=(50,48,55),orange=(210,115,50))
 
 PROMPT = """You are the director of a Hindi paper-cutout cartoon video. Read the WHOLE story first, then plan one scene for every numbered line.
 Understand meaning, not keywords: negation ("बड़ा घर न था" means show poverty, not a big house), names, who is speaking about whom, time passing.
 Keep each character's look identical in every scene. Create every person the story mentions or implies (parents, siblings, relatives, friends, boss, neighbours) as separate characters. Show those relevant to the line (max 5). Set "crowd" 0-4 for passers-by where a real place would have people. Consecutive lines are one continuous story: keep place and people consistent. A narration-only line can show a symbolic situation.
+A line written as 'नाम: ...' is spoken by that character. Use speaker=narrator for storytelling. The speaker must be in chars. Use bg street/road/village/city for outdoor life with houses.
 Return ONLY JSON:
 {"title":"short Hindi title",
- "characters":[{"id":"aryan","gender":"m|f","age":"child|teen|adult|old","wealth":"poor|normal|rich","color":"<color>"}],
- "scenes":[{"line":1,"bg":"","time":"","weather":"","music":"","camera":"","transition":"",
+ "characters":[{"id":"aryan","name":"आर्यन","gender":"m|f","age":"child|teen|adult|old","wealth":"poor|normal|rich","color":"<color>"}],
+ "scenes":[{"line":1,"speaker":"<character id if the line is spoken by that character, else narrator>","bg":"","time":"","weather":"","music":"","camera":"","transition":"",
    "chars":[{"id":"","action":"","emotion":"","pos":"","hold":"<one emoji or empty>"}],
    "props":[{"emoji":"<one emoji>","x":0.8,"y":0.2,"size":1.0,"word":"<exact Hindi word from the line that triggers it>"}],
    "fx":[],"sfx":[],"crowd":0,"keyword":"<most important Hindi word or short phrase from the line>"}]}
@@ -41,6 +42,30 @@ def split_lines(text,max_words=14):
             out.append(" ".join(words[:cut_]));words=words[cut_:]
         if " ".join(words).strip(" ।,.!?"): out.append(" ".join(words))
     return out
+
+SPK=re.compile(r"^\s*([^:：।!?]{1,20}?)\s*[:：]\s*(.+)$")
+def script_lines(text):
+    """'नाम: संवाद' keeps its speaker on every shot; other lines are narration."""
+    out=[]
+    for raw in re.split(r"[\n|]+",text):
+        m=SPK.match(raw);who,body=(m[1],m[2]) if m else ("",raw)
+        out+=[(who,l) for l in split_lines(body)]
+    return out
+
+def voice_for(c,narr):
+    """(piper voice, pitch) by gender and age"""
+    if narr or c is None: return "rohan",1.0
+    girl=c.get("gender")=="f";age=c.get("age","adult")
+    pitch={"child":1.32,"teen":1.12,"adult":1.0,"old":.88}.get(age,1.0)
+    return ("priyamvada" if girl else "pratham"),pitch
+
+_V={}
+def say(text,name,pitch):
+    from piper import SynthesisConfig
+    if name not in _V: _V[name]=load_voice(name)
+    ch=list(_V[name].synthesize(text,SynthesisConfig(length_scale=1.06*pitch)))
+    x=np.concatenate([a.audio_float_array for a in ch]);sr=ch[0].sample_rate*pitch
+    return np.interp(np.linspace(0,len(x)-1,int(len(x)*R/sr)),np.arange(len(x)),x)
 
 def ask_gemini(lines):
     key=os.environ.get("GEMINI_API_KEY","").strip()
@@ -79,7 +104,7 @@ def clean(plan,n):
     out=[]
     for i in range(1,n+1):
         s=by.get(i,{})
-        out.append(dict(bg=pick(s.get("bg"),"bg","park"),time=pick(s.get("time"),"time","day"),weather=pick(s.get("weather"),"weather","none"),
+        out.append(dict(speaker=str(s.get("speaker") or "narrator"),bg=pick(s.get("bg"),"bg","park"),time=pick(s.get("time"),"time","day"),weather=pick(s.get("weather"),"weather","none"),
           camera=pick(s.get("camera"),"camera","zoom_in"),transition=pick(s.get("transition"),"transition","fade"),music=pick(s.get("music"),"music","happy"),
           crowd=int(num(s.get("crowd"),0,0,4)),keyword=str(s.get("keyword") or "")[:30],
           fx=[x for x in s.get("fx") or [] if x in OPT["fx"]][:3],sfx=[x for x in s.get("sfx") or [] if x in OPT["sfx"]][:3],
@@ -181,7 +206,7 @@ def person(c,emo,action,hold,look,blink,talk,walk,swing):
 def backdrop(bg,tod,W,H):
     top,bot=dict(day=((105,155,195),(200,215,205)),evening=((95,65,110),(235,150,100)),night=((18,20,50),(60,52,95)))[tod]
     im=Image.composite(Image.new("RGB",(W,H),bot),Image.new("RGB",(W,H),top),Image.linear_gradient("L").resize((W,H))).convert("RGBA")
-    d=ImageDraw.Draw(im);g=int(H*.74);r=random.Random(sum(map(ord,bg)))
+    d=ImageDraw.Draw(im);g=int(H*.66);r=random.Random(sum(map(ord,bg)))
     def box(x0,y0,x1,y1,c,o=CREAM): d.rectangle((x0,y0,x1,y1),fill=c,outline=o,width=4)
     def tree(x,s=1): d.rectangle((x-9,g-130*s,x+9,g),fill=(100,70,50));d.ellipse((x-70*s,g-240*s,x+70*s,g-90*s),fill=(90,130,66),outline=CREAM,width=3)
     def windows(x0,y0,x1,y1,step,c):
@@ -213,6 +238,13 @@ def backdrop(bg,tod,W,H):
         if bg=="cafe": d.line((0,H*.15,W,H*.15),fill=INK,width=3);[d.ellipse((x-10,H*.15,x+10,H*.15+26),fill=(255,215,130)) for x in range(30,W,90)]
     else:
         d.ellipse((-W*.3,g-130,W*.75,H+300),fill=(120,140,90));d.ellipse((W*.35,g-90,W*1.4,H+300),fill=(100,130,82))
+    if bg=="street":
+        x=-30;k=0
+        while x<W:
+            w=r.randrange(190,260);h=r.randrange(230,330);col=[(255,190,90),(120,200,230),(245,130,130),(150,215,130),(215,160,235)][k%5]
+            box(x,g-h,x+w,g,col);d.polygon([(x-14,g-h),(x+w/2,g-h-85),(x+w+14,g-h)],fill=(200,75,55),outline=CREAM)
+            box(x+25,g-h+45,x+80,g-h+105,(140,215,250));box(x+w-80,g-h+45,x+w-25,g-h+105,(140,215,250));box(x+w/2-30,g-105,x+w/2+30,g,(130,80,50));x+=w+12;k+=1
+        ground=(185,175,165)
     if bg=="city":
         x=0
         while x<W: w=r.randrange(90,160);h=r.randrange(int(H*.16),int(H*.36));box(x,g-h,x+w,g,r.choice([(150,110,120),(105,120,150),(170,135,105)]));windows(x,g-h,x+w,g,38,lit);x+=w+6
@@ -250,6 +282,8 @@ def backdrop(bg,tod,W,H):
     if not indoor:
         if bg=="beach": d.rectangle((0,g-110,W,g),fill=(60,125,165));[d.arc((x,g-80,x+50,g-50),200,340,fill=CREAM,width=4) for x in range(0,W,70)];ground=(220,190,135)
         d.rectangle((0,g,W,H),fill=ground)
+        if bg=="street":
+            d.line((0,g+int(H*.14),W,g+int(H*.14)),fill=CREAM,width=8);d.rectangle((0,g+int(H*.15),W,H),fill=(85,82,92));[d.rectangle((x,g+int(H*.23),x+65,g+int(H*.23)+12),fill=GOLD) for x in range(10,W,120)]
         if bg=="road":
             d.rectangle((0,g+25,W,g+200),fill=(75,72,80));[d.rectangle((x,g+107,x+60,g+118),fill=CREAM) for x in range(10,W,110)]
         else:
@@ -258,6 +292,10 @@ def backdrop(bg,tod,W,H):
                 d.ellipse((x,y,x+13,y+9),fill=c)
     if tod=="night": im=Image.blend(im,Image.new("RGBA",(W,H),(18,18,55,255)),.25)
     return im
+
+def shadow(im,x0,y0,x1,y1):
+    w,h=max(2,int(x1-x0)),max(2,int(y1-y0));e=Image.new("RGBA",(w,h));ImageDraw.Draw(e).ellipse((0,0,w-1,h-1),fill=(0,0,0,65))
+    big=Image.new("RGBA",im.size);big.paste(e,(int(x0),int(y0)));im.alpha_composite(big)
 
 # ---------- sound ----------
 rng=np.random.default_rng(3)
@@ -270,6 +308,7 @@ def seq(notes,gap,sec,dec):
         x=tone(f,sec,dec);s=int(i*gap*R);out[s:s+len(x)]+=x
     return out
 def sfx(name):
+    if name=="boing": t=T(.5);return .25*np.sin(2*np.pi*(220*t+60*np.sin(2*np.pi*9*t)*t+200*t*t))*np.exp(-t*5)
     if name=="whoosh": x=noise(.5,12);return .25*x*np.sin(np.linspace(0,np.pi,len(x)))**2
     if name=="pop": t=T(.14);return .3*np.sin(2*np.pi*(300*t+2500*t*t))*np.exp(-t*18)
     if name=="chime": return .12*seq([523,659,784,1047],.12,1.0,4)
@@ -283,6 +322,7 @@ def sfx(name):
     if name=="hammer": return .3*seq([180,0,180,0,180],.22,.09,45)
     x=noise(1.8,3);return .07*x*(rng.random(len(x))>.6)*np.sin(np.linspace(0,np.pi,len(x)))   # applause
 CHORDS=dict(happy=([[60,64,67],[65,69,72],[67,71,74],[60,64,67]],.34),romantic=([[57,60,64],[53,57,60],[48,52,55],[55,59,62]],.4),
+            comedy=([[60,64,67],[67,71,74],[65,69,72],[67,71,74]],.22),
             sad=([[57,60,64],[50,53,57],[52,55,59],[57,60,64]],.6),tense=([[45,48,51],[44,47,50]],.3))
 
 def mix_audio(clips,path):
@@ -326,8 +366,8 @@ def particles(d,kind,t,W,H):
         elif kind=="rain":
             for j in range(4): xx=(x+j*173)%W;yy=(y0+j*311+t*1100)%H;d.line((xx,yy,xx-8,yy+28),fill=(190,210,235),width=2)
 
-def render(lines,cast,scenes,title,voices,fmt,out):
-    W,H=(720,1280) if fmt=="reel" else (1280,720);g=int(H*.74);sc=1.0 if fmt=="reel" else .74
+def render(lines,cast,scenes,title,voices,speakers,fmt,out):
+    W,H=(720,1280) if fmt=="reel" else (1280,720);hz=int(H*.66);g=hz+int(H*.085);sc=1.0 if fmt=="reel" else .74
     tmp=tempfile.mkdtemp();silent=os.path.join(tmp,"v.mp4");raw=os.path.join(tmp,"a.raw")
     enc=subprocess.Popen(["ffmpeg","-y","-v","error","-f","rawvideo","-pix_fmt","rgb24","-s",f"{W}x{H}","-r",str(FPS),"-i","-","-c:v","libx264","-crf","21","-pix_fmt","yuv420p",silent],stdin=subprocess.PIPE)
     grain=Image.effect_noise((W,H),22).convert("RGB")
@@ -336,7 +376,7 @@ def render(lines,cast,scenes,title,voices,fmt,out):
     prev=None;clips=[]
     for i,(line,s,v) in enumerate(zip(lines,scenes,voices)):
         dur=max(len(v)/R+1.0,2.8);bg=backdrop(s["bg"],s["time"],W,H);cache={}
-        cap=banner(line,38 if fmt=="reel" else 32,W-140);big=banner(s["keyword"],62 if fmt=="reel" else 48,W-100,RED) if s["keyword"] else None
+        spk=speakers[i];cap=banner((cast[spk].get("name",spk)+": " if spk else "")+line,36 if fmt=="reel" else 30,W-120);big=banner(s["keyword"],62 if fmt=="reel" else 48,W-100,RED) if s["keyword"] else None
         ttl=banner(title,54,W-120,RED) if i==0 and title else None
         chars=s["chars"];n=len(chars)
         slots={1:[.5],2:[.3,.7],3:[.2,.5,.8],4:[.14,.38,.62,.86],5:[.11,.3,.5,.7,.89]}.get(n,[])
@@ -346,7 +386,7 @@ def render(lines,cast,scenes,title,voices,fmt,out):
         Y={k:0 for k in range(n)}
         if fmt=="reel" and n>3:   # two rows so faces don't overlap
             back_,front=order[::2],order[1::2];csc=sc*.72
-            for row,dy in ((back_,-110),(front,55)):
+            for row,dy in ((back_,-55),(front,45)):
                 for j,k in enumerate(row): X[k]=W*(j+.5)/len(row);Y[k]=dy
         draw_order=sorted(range(n),key=lambda k:Y[k])
         rr=random.Random(i);walkers=[]
@@ -369,7 +409,8 @@ def render(lines,cast,scenes,title,voices,fmt,out):
                         im.alpha_composite(e,(int(W*p["x"]-e.width/2),int(H*p["y"]-e.height/2+6*math.sin(t*2.5+at))))
             for frames,way,start,speed in walkers:
                 e=frames[int(t*7+start*4)%4];xx=(start*(W+300)+way*speed*t)%(W+300)-150
-                im.alpha_composite(e,(int(xx-e.width/2),int(g-e.height*.92-25*sc)))
+                shadow(im,xx-38*sc,hz+8,xx+38*sc,hz+26)
+                im.alpha_composite(e,(int(xx-e.width/2),int(hz+17-e.height*.935)))
             d=ImageDraw.Draw(im)
             for j in range(0 if indoor or s["time"]=="night" else 3):   # birds
                 bx=(t*70+j*55+i*130)%(W+200)-100;by=H*.2+j*22+10*math.sin(t*2+j);fl=9*math.sin(t*11+j)
@@ -387,7 +428,7 @@ def render(lines,cast,scenes,title,voices,fmt,out):
                 moving=a in("walk","run","exit") or (a in("enter","hug","give") and move<.95)
                 walk=round(2*math.sin(t*(12 if a=="run" else 7)))/2 if moving else 0
                 swing=round(2*sw)/2 if a in("dance","wave","cry","work") else 0
-                speaking=k==0 and .3<t<.3+len(v)/R;talk=speaking and (f//4)%2==0
+                speaking=c["id"]==spk and .3<t<.3+len(v)/R;talk=speaking and (f//4)%2==0
                 gesture=speaking and a=="idle" and math.sin(t*2.6)>.2
                 pa="idle" if a=="hug" and (move<.95 or n!=2) else a
                 key=(k,walk,swing,(f+k*23)%90<5,talk,pa,look,gesture)
@@ -396,8 +437,9 @@ def render(lines,cast,scenes,title,voices,fmt,out):
                     cache[key]=p.resize((int(360*csc),int(620*csc)))
                 p=cache[key];d=ImageDraw.Draw(im)
                 hop=abs(math.sin(t*6))*30*csc if a=="dance" else 0
-                px=int(x-p.width/2);py=int(g+Y[k]-p.height*.92-hop+(40*csc if a=="sit" else 0)+(0 if pa=="hug" else 4*math.sin(t*3+k*2)))
-                if a=="sit": d.rounded_rectangle((x-110*csc,g-85*csc,x+110*csc,g-63*csc),6,fill=(150,100,60),outline=CREAM,width=3);[d.line((x+q*csc,g-65*csc,x+q*csc,g+5),fill=(110,70,45),width=11) for q in (-85,85)]
+                px=int(x-p.width/2);py=int(g+Y[k]-p.height*.935-hop+(40*csc if a=="sit" else 0))
+                if a!="sleep": shadow(im,x-95*csc,g+Y[k]-16*csc,x+95*csc,g+Y[k]+18*csc)
+                if a=="sit": d.rounded_rectangle((x-110*csc,g+Y[k]-85*csc,x+110*csc,g+Y[k]-63*csc),6,fill=(150,100,60),outline=CREAM,width=3);[d.line((x+q*csc,g+Y[k]-65*csc,x+q*csc,g+Y[k]+5),fill=(110,70,45),width=11) for q in (-85,85)]
                 if a=="sleep":
                     d.rounded_rectangle((x-230*csc,g-60*csc,x+230*csc,g+15*csc),20,fill=(110,75,55),outline=CREAM,width=4)
                     lie=p.rotate(90,expand=True);im.alpha_composite(lie,(int(x-lie.width/2),int(g-60*csc-lie.height*.68)))
@@ -405,7 +447,7 @@ def render(lines,cast,scenes,title,voices,fmt,out):
                     for j in range(3): q=(t*.6+j/3)%1;d.text((x-190*csc+q*60,g-210*csc-q*130),"Z",font=font(int(28+q*30)),fill=CREAM)
                     continue
                 if pa!="hug":
-                    br=1+.012*math.sin(t*2.6+k*1.7);p=p.resize((p.width,int(p.height*br))).rotate(1.3*math.sin(t*1.7+k*2),resample=Image.BILINEAR,center=(p.width/2,p.height*br*.93))
+                    br=1+.012*math.sin(t*2.6+k*1.7);p=p.resize((p.width,int(p.height*br))).rotate(.8*math.sin(t*1.7+k*2),resample=Image.BILINEAR,center=(p.width/2,p.height*br*.93))
                     py=int(py-(br-1)*p.height*.92)
                 im.alpha_composite(p,(px,py));placed.append((px,py,who,a,look,move))
             if len(placed)==2 and all(q[3]=="hug" for q in placed) and move>.95:
@@ -421,7 +463,7 @@ def render(lines,cast,scenes,title,voices,fmt,out):
                 if name not in("shake","flash","sepia","vignette","spotlight"): particles(d,name,t,W,H)
             # camera
             p_=smooth(t/dur);cam=s["camera"];z,cx,cy=1.04,W/2,H/2
-            focus=X[0] if n else W/2
+            focus=next((X[m] for m in range(n) if chars[m]["id"]==spk),X[0]) if n else W/2
             if cam=="zoom_in": z=1+.18*p_;cy=H/2+(g-250*sc-H/2)*p_
             elif cam=="zoom_out": z=1.22-.2*p_
             elif cam in("pan_left","pan_right"): z=1.14;cx=W/2+(1 if cam=="pan_right" else -1)*(p_-.5)*W*.12
@@ -431,13 +473,14 @@ def render(lines,cast,scenes,title,voices,fmt,out):
             if "shake" in s["fx"] and t<.8: cx+=random.uniform(-14,14);cy+=random.uniform(-10,10);z=max(z,1.08)
             cw,ch=W/z,H/z;x0=min(max(cx-cw/2,0),W-cw);y0=min(max(cy-ch/2,0),H-ch)
             fr=im.convert("RGB").resize((W,H),Image.BILINEAR,box=(x0,y0,x0+cw,y0+ch))
-            fr=ImageChops.soft_light(fr,grain)
+            fr=ImageEnhance.Color(fr).enhance(1.3)
+            fr=Image.blend(fr,ImageChops.soft_light(fr,grain),.4)
             if "sepia" in s["fx"]: l=fr.convert("L");fr=Image.blend(fr,Image.merge("RGB",(l.point(lambda q:min(255,q*1.1)),l.point(lambda q:q*.92),l.point(lambda q:q*.7))),.65)
             if "spotlight" in s["fx"]: fr=Image.composite(black,fr,vig.point(lambda q:min(255,q*2)))
             elif "vignette" in s["fx"] or s["music"] in("sad","tense"): fr=Image.composite(black,fr,vig)
             if "flash" in s["fx"] and .5<t<.75: fr=Image.blend(fr,Image.new("RGB",(W,H),(240,244,255)),.6 if f%2 else .2)
             fr=fr.convert("RGBA")
-            fr.alpha_composite(cap,((W-cap.width)//2,int(H-cap.height-(150 if fmt=="reel" else 18)+(1-back(t/.35))*200)))
+            fr.alpha_composite(cap,((W-cap.width)//2,int(H-cap.height-(45 if fmt=="reel" else 8)+(1-back(t/.35))*200)))
             text=ttl if ttl and t<1.8 else big if .7<t<min(dur-.3,2.6) else None
             if text:
                 q=max(.05,back((t-(0 if text is ttl else .7))/.3));tt=text.resize((int(text.width*q),int(text.height*q)))
@@ -462,13 +505,24 @@ def render(lines,cast,scenes,title,voices,fmt,out):
 
 if __name__=="__main__":
     a=argparse.ArgumentParser();a.add_argument("script");a.add_argument("--format",choices=["reel","long","both"],default="both")
-    a.add_argument("--voice",default="priyamvada");a.add_argument("--storyboard");a=a.parse_args()
-    lines=split_lines(open(a.script,encoding="utf-8-sig").read())
-    if not lines: sys.exit("script khali hai")
-    plan=json.load(open(a.storyboard,encoding="utf-8")) if a.storyboard else ask_gemini(lines)
+    a.add_argument("--voice",default="auto");a.add_argument("--storyboard");a=a.parse_args()
+    pairs=script_lines(open(a.script,encoding="utf-8-sig").read())
+    if not pairs: sys.exit("script khali hai")
+    lines=[l for _,l in pairs]
+    plan=json.load(open(a.storyboard,encoding="utf-8")) if a.storyboard else ask_gemini([f"{w}: {l}" if w else l for w,l in pairs])
     os.makedirs("output",exist_ok=True)
     json.dump(plan,open("output/storyboard.json","w",encoding="utf-8"),ensure_ascii=False,indent=1)
     cast,scenes,title=clean(plan,len(lines))
-    tts=load_voice(a.voice);voices=[speak(tts,l) for l in lines]
+    speakers=[]
+    for (name,_),sc_ in zip(pairs,scenes):
+        if name:
+            cid=next((i for i,c in cast.items() if name in(c.get("name"),i)),None)
+            if cid is None:
+                cid=name;cast[cid]=dict(id=cid,name=name,gender="f" if name.endswith(("ी","ा ")) or "माँ" in name else "m",age="adult",color="green")
+        else: cid=sc_["speaker"] if sc_["speaker"] in cast else None
+        if cid and cid not in [c["id"] for c in sc_["chars"]]:
+            sc_["chars"]=sc_["chars"][:4]+[dict(id=cid,action="idle",emotion="neutral",pos="center",hold="")]
+        speakers.append(cid)
+    voices=[say(l,*voice_for(cast.get(c),c is None)) for l,c in zip(lines,speakers)]
     for fm in (["reel","long"] if a.format=="both" else [a.format]):
-        render(lines,cast,scenes,title,voices,fm,os.path.join("output",f"{fm}.mp4"));print("done:",fm)
+        render(lines,cast,scenes,title,voices,speakers,fm,os.path.join("output",f"{fm}.mp4"));print("done:",fm)
