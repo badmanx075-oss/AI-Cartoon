@@ -18,24 +18,28 @@ COLORS=dict(blue=(45,105,130),pink=(200,70,105),green=(70,125,80),red=(165,50,50
 
 PROMPT = """You are the director of a Hindi paper-cutout cartoon video. Read the WHOLE story first, then plan one scene for every numbered line.
 Understand meaning, not keywords: negation ("बड़ा घर न था" means show poverty, not a big house), names, who is speaking about whom, time passing.
-Keep each character's look identical in every scene. Show only characters relevant to that line (max 3). A narration-only line can show a symbolic situation.
+Keep each character's look identical in every scene. Create every person the story mentions or implies (parents, siblings, relatives, friends, boss, neighbours) as separate characters. Show those relevant to the line (max 5). Set "crowd" 0-4 for passers-by where a real place would have people. Consecutive lines are one continuous story: keep place and people consistent. A narration-only line can show a symbolic situation.
 Return ONLY JSON:
 {"title":"short Hindi title",
- "characters":[{"id":"aryan","gender":"m|f","age":"child|adult|old","wealth":"poor|normal|rich","color":"<color>"}],
+ "characters":[{"id":"aryan","gender":"m|f","age":"child|teen|adult|old","wealth":"poor|normal|rich","color":"<color>"}],
  "scenes":[{"line":1,"bg":"","time":"","weather":"","music":"","camera":"","transition":"",
    "chars":[{"id":"","action":"","emotion":"","pos":"","hold":"<one emoji or empty>"}],
    "props":[{"emoji":"<one emoji>","x":0.8,"y":0.2,"size":1.0,"word":"<exact Hindi word from the line that triggers it>"}],
-   "fx":[],"sfx":[],"keyword":"<most important Hindi word or short phrase from the line>"}]}
+   "fx":[],"sfx":[],"crowd":0,"keyword":"<most important Hindi word or short phrase from the line>"}]}
 x,y are screen fractions; keep sky objects in corners (y<0.3), ground objects near y=0.68, never cover faces (middle area y 0.4-0.65).
 Use 1-4 props per scene. Allowed values: """+json.dumps(OPT)+" colors: "+", ".join(COLORS)
 
-def split_lines(text):
-    out=[]
-    for s in re.split(r"(?<=[।!?])\s*|[\n|]+",text):
-        s=s.strip()
-        while len(s)>85 and "," in s[30:]:
-            i=s.index(",",30);out.append(s[:i+1]);s=s[i+1:].strip()
-        if s.strip(" ।,"): out.append(s)
+def split_lines(text,max_words=14):
+    """Any pasted text -> shots of about 6 seconds, cut at natural pauses."""
+    out=[];JOIN={"और","लेकिन","पर","मगर","क्योंकि","तो","जो","जब","तब","कि","फिर"}
+    for sent in re.split(r"(?<=[।!?.])\s+|(?<=[।!?])|[\n|]+",text):
+        words=sent.split()
+        while len(words)>max_words:
+            window=range(6,min(max_words,len(words)-4)+1)
+            cut_=max((i for i in window if words[i-1].endswith((",",";"))),default=None) or \
+                 max((i for i in window if words[i] in JOIN),default=None) or min(max_words,(len(words)+1)//2)
+            out.append(" ".join(words[:cut_]));words=words[cut_:]
+        if " ".join(words).strip(" ।,.!?"): out.append(" ".join(words))
     return out
 
 def ask_gemini(lines):
@@ -77,10 +81,10 @@ def clean(plan,n):
         s=by.get(i,{})
         out.append(dict(bg=pick(s.get("bg"),"bg","park"),time=pick(s.get("time"),"time","day"),weather=pick(s.get("weather"),"weather","none"),
           camera=pick(s.get("camera"),"camera","zoom_in"),transition=pick(s.get("transition"),"transition","fade"),music=pick(s.get("music"),"music","happy"),
-          keyword=str(s.get("keyword") or "")[:30],
+          crowd=int(num(s.get("crowd"),0,0,4)),keyword=str(s.get("keyword") or "")[:30],
           fx=[x for x in s.get("fx") or [] if x in OPT["fx"]][:3],sfx=[x for x in s.get("sfx") or [] if x in OPT["sfx"]][:3],
           chars=[dict(id=str(c.get("id")),action=pick(c.get("action"),"action","idle"),emotion=pick(c.get("emotion"),"emotion","neutral"),
-                      pos=pick(c.get("pos"),"pos","center"),hold=str(c.get("hold") or "")) for c in (s.get("chars") or [])[:3] if str(c.get("id")) in cast],
+                      pos=pick(c.get("pos"),"pos","center"),hold=str(c.get("hold") or "")) for c in (s.get("chars") or [])[:5] if str(c.get("id")) in cast],
           props=[dict(emoji=str(p["emoji"]),x=num(p.get("x"),.8,.08,.92),y=num(p.get("y"),.2,.08,.72),size=num(p.get("size"),1,.5,2),word=str(p.get("word") or ""))
                  for p in (s.get("props") or [])[:4] if p.get("emoji")]))
     return cast,out,str(plan.get("title") or "")[:40]
@@ -335,10 +339,22 @@ def render(lines,cast,scenes,title,voices,fmt,out):
         cap=banner(line,38 if fmt=="reel" else 32,W-140);big=banner(s["keyword"],62 if fmt=="reel" else 48,W-100,RED) if s["keyword"] else None
         ttl=banner(title,54,W-120,RED) if i==0 and title else None
         chars=s["chars"];n=len(chars)
-        slots={1:[.5],2:[.3,.7],3:[.2,.5,.8]}.get(n,[])
+        slots={1:[.5],2:[.3,.7],3:[.2,.5,.8],4:[.14,.38,.62,.86],5:[.11,.3,.5,.7,.89]}.get(n,[])
         order=sorted(range(n),key=lambda k:["left","center","right"].index(chars[k]["pos"]))
         X={k:W*slots[j] for j,k in enumerate(order)}
-        csc=sc*(.82 if n==3 else 1)
+        csc=sc*{3:.82,4:.68,5:.58}.get(n,1)
+        Y={k:0 for k in range(n)}
+        if fmt=="reel" and n>3:   # two rows so faces don't overlap
+            back_,front=order[::2],order[1::2];csc=sc*.72
+            for row,dy in ((back_,-110),(front,55)):
+                for j,k in enumerate(row): X[k]=W*(j+.5)/len(row);Y[k]=dy
+        draw_order=sorted(range(n),key=lambda k:Y[k])
+        rr=random.Random(i);walkers=[]
+        indoor=s["bg"] in("poor_room","rich_room","office","hospital")
+        for j in range(0 if indoor else s["crowd"]):
+            who_=dict(gender=rr.choice("mf"),age=rr.choice(["adult","adult","old","teen"]),wealth="normal",color=rr.choice(list(COLORS)));way=rr.choice((-1,1))
+            frames=[person(who_,"neutral","walk","",way,False,False,w_,0).resize((int(360*sc*.5),int(620*sc*.5))) for w_ in (-1,0,1,0)]
+            walkers.append((frames,way,rr.random(),rr.uniform(45,85)))
         acts=[c["action"] for c in chars];pops=[]
         for j,p in enumerate(s["props"]):
             k=line.find(p["word"]) if p["word"] else -1
@@ -351,8 +367,15 @@ def render(lines,cast,scenes,title,voices,fmt,out):
                     if q>.05:
                         e=e.resize((max(1,int(e.width*q)),max(1,int(e.height*q)))).rotate(5*math.sin(t*3+at))
                         im.alpha_composite(e,(int(W*p["x"]-e.width/2),int(H*p["y"]-e.height/2+6*math.sin(t*2.5+at))))
-            for k,c in enumerate(chars):
-                who=cast[c["id"]];a=c["action"];x=X[k];side=1 if x<=W/2 else -1
+            for frames,way,start,speed in walkers:
+                e=frames[int(t*7+start*4)%4];xx=(start*(W+300)+way*speed*t)%(W+300)-150
+                im.alpha_composite(e,(int(xx-e.width/2),int(g-e.height*.92-25*sc)))
+            d=ImageDraw.Draw(im)
+            for j in range(0 if indoor or s["time"]=="night" else 3):   # birds
+                bx=(t*70+j*55+i*130)%(W+200)-100;by=H*.2+j*22+10*math.sin(t*2+j);fl=9*math.sin(t*11+j)
+                d.line((bx-14,by-fl,bx,by,bx+14,by-fl),fill=INK,width=3)
+            for k in draw_order:
+                c=chars[k];who=cast[c["id"]];a=c["action"];x=X[k];side=1 if x<=W/2 else -1
                 partner=next((X[m] for m in range(n) if m!=k),None)
                 look=(1 if partner>x else -1) if partner is not None else (side if a in("walk","run","give","wave","think","sit","exit") else 0)
                 if a=="argue": look=-look or -side
@@ -364,15 +387,16 @@ def render(lines,cast,scenes,title,voices,fmt,out):
                 moving=a in("walk","run","exit") or (a in("enter","hug","give") and move<.95)
                 walk=round(2*math.sin(t*(12 if a=="run" else 7)))/2 if moving else 0
                 swing=round(2*sw)/2 if a in("dance","wave","cry","work") else 0
-                talk=k==0 and .3<t<.3+len(v)/R and (f//4)%2==0
+                speaking=k==0 and .3<t<.3+len(v)/R;talk=speaking and (f//4)%2==0
+                gesture=speaking and a=="idle" and math.sin(t*2.6)>.2
                 pa="idle" if a=="hug" and (move<.95 or n!=2) else a
-                key=(k,walk,swing,(f+k*23)%90<5,talk,pa,look)
+                key=(k,walk,swing,(f+k*23)%90<5,talk,pa,look,gesture)
                 if key not in cache:
-                    p=person(who,"angry" if a=="argue" else c["emotion"],pa,c["hold"],look,key[3],talk,walk,swing)
+                    p=person(who,"angry" if a=="argue" else c["emotion"],"wave" if gesture else pa,c["hold"],look,key[3],talk,walk,swing)
                     cache[key]=p.resize((int(360*csc),int(620*csc)))
                 p=cache[key];d=ImageDraw.Draw(im)
                 hop=abs(math.sin(t*6))*30*csc if a=="dance" else 0
-                px=int(x-p.width/2);py=int(g-p.height*.92-hop+(40*csc if a=="sit" else 0)+(0 if pa=="hug" else 4*math.sin(t*3+k*2)))
+                px=int(x-p.width/2);py=int(g+Y[k]-p.height*.92-hop+(40*csc if a=="sit" else 0)+(0 if pa=="hug" else 4*math.sin(t*3+k*2)))
                 if a=="sit": d.rounded_rectangle((x-110*csc,g-85*csc,x+110*csc,g-63*csc),6,fill=(150,100,60),outline=CREAM,width=3);[d.line((x+q*csc,g-65*csc,x+q*csc,g+5),fill=(110,70,45),width=11) for q in (-85,85)]
                 if a=="sleep":
                     d.rounded_rectangle((x-230*csc,g-60*csc,x+230*csc,g+15*csc),20,fill=(110,75,55),outline=CREAM,width=4)
@@ -380,6 +404,9 @@ def render(lines,cast,scenes,title,voices,fmt,out):
                     d=ImageDraw.Draw(im)
                     for j in range(3): q=(t*.6+j/3)%1;d.text((x-190*csc+q*60,g-210*csc-q*130),"Z",font=font(int(28+q*30)),fill=CREAM)
                     continue
+                if pa!="hug":
+                    br=1+.012*math.sin(t*2.6+k*1.7);p=p.resize((p.width,int(p.height*br))).rotate(1.3*math.sin(t*1.7+k*2),resample=Image.BILINEAR,center=(p.width/2,p.height*br*.93))
+                    py=int(py-(br-1)*p.height*.92)
                 im.alpha_composite(p,(px,py));placed.append((px,py,who,a,look,move))
             if len(placed)==2 and all(q[3]=="hug" for q in placed) and move>.95:
                 arms=Image.new("RGBA",(W,H));ad=ImageDraw.Draw(arms);L_,R_=sorted(placed,key=lambda q:q[0])
@@ -399,6 +426,8 @@ def render(lines,cast,scenes,title,voices,fmt,out):
             elif cam=="zoom_out": z=1.22-.2*p_
             elif cam in("pan_left","pan_right"): z=1.14;cx=W/2+(1 if cam=="pan_right" else -1)*(p_-.5)*W*.12
             elif cam=="closeup": q=smooth(t/.8);z=1+(.4 if n<2 else .2)*q;cx=W/2+((focus if n<2 else W/2)-W/2)*q;cy=H/2+(g-300*sc-H/2)*q
+            if dur>4.5 and t>dur*.55 and cam!="closeup" and n:
+                q=(t-dur*.55)/(dur*.45);z=(1.3 if n<3 else 1.15)+.06*q;cx=focus if n<3 else W/2;cy=g-300*sc
             if "shake" in s["fx"] and t<.8: cx+=random.uniform(-14,14);cy+=random.uniform(-10,10);z=max(z,1.08)
             cw,ch=W/z,H/z;x0=min(max(cx-cw/2,0),W-cw);y0=min(max(cy-ch/2,0),H-ch)
             fr=im.convert("RGB").resize((W,H),Image.BILINEAR,box=(x0,y0,x0+cw,y0+ch))
